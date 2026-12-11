@@ -20,7 +20,9 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.OutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
@@ -288,7 +290,7 @@ fun CameraScreen(onNavigate: (Screen) -> Unit, onBack: () -> Unit) {
             return
         }
         val name = "VID_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val outputOptions: MediaStoreOutputOptions =
+        val outputOptions: OutputOptions =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -305,7 +307,7 @@ fun CameraScreen(onNavigate: (Screen) -> Unit, onBack: () -> Unit) {
                     "iPhoneSystem",
                 )
                 dir.mkdirs()
-                MediaStoreOutputOptions.Builder(File(dir, "$name.mp4")).build()
+                FileOutputOptions.Builder(File(dir, "$name.mp4")).build()
             }
         val pending = videoCapture.output.prepareRecording(context, outputOptions)
         if (audioGranted) {
