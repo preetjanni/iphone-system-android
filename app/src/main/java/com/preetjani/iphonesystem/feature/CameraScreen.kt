@@ -22,7 +22,6 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.MediaStoreOutputOptions
-import androidx.camera.video.OutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
@@ -290,26 +289,27 @@ fun CameraScreen(onNavigate: (Screen) -> Unit, onBack: () -> Unit) {
             return
         }
         val name = "VID_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val outputOptions: OutputOptions =
+        val pending =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                     put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
                     put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/iPhoneSystem")
                 }
-                MediaStoreOutputOptions.Builder(
+                val options = MediaStoreOutputOptions.Builder(
                     context.contentResolver,
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 ).setContentValues(values).build()
+                videoCapture.output.prepareRecording(context, options)
             } else {
                 val dir = File(
                     context.getExternalFilesDir(Environment.DIRECTORY_MOVIES),
                     "iPhoneSystem",
                 )
                 dir.mkdirs()
-                FileOutputOptions.Builder(File(dir, "$name.mp4")).build()
+                val options = FileOutputOptions.Builder(File(dir, "$name.mp4")).build()
+                videoCapture.output.prepareRecording(context, options)
             }
-        val pending = videoCapture.output.prepareRecording(context, outputOptions)
         if (audioGranted) {
             runCatching { pending.withAudioEnabled() }
         }
