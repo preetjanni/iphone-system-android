@@ -1,0 +1,211 @@
+name: Build and Release Debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK and NDK
+        run: |
+          SDKMANAGER_BIN=""
+          if command -v sdkmanager > /dev/null; then
+            SDKMANAGER_BIN="sdkmanager"
+          elif [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER_BIN="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -x "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER_BIN="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ -z "$SDKMANAGER_BIN" ]; then
+            echo "Error: sdkmanager executable not found in runner environment!"
+            exit 1
+          fi
+          echo "Accepting Android SDK licenses..."
+          yes | "$SDKMANAGER_BIN" --licenses || true
+          echo "Installing platforms;android-36, build-tools;36.0.0, ndk;29.0.14206865..."
+          "$SDKMANAGER_BIN" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" && echo "ANDROID_NDK_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk/29.0.14206865" >> "$GITHUB_ENV" || {
+            echo "Error: Failed to install android-36 platform / build-tools / NDK via sdkmanager"
+            exit 1
+          }
+
+      - name: Set up Rust toolchain (pinned by rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi
+          components: clippy, rustfmt
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk
+
+      - name: Run Rust unit tests (iphone-core)
+        working-directory: rust
+        run: cargo test -p iphone_core
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Generate Gradle wrapper
+        run: |
+          gradle wrapper --gradle-version 9.3.1
+          chmod +x gradlew
+
+      - name: Ensure debug.keystore exists for build
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -alias androiddebugkey \
+              -storepass android \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Create Build Marker
+        run: touch build_marker.txt
+
+      - name: Assemble Debug APK
+        id: build_apk
+        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Locate and Validate Debug APK
+        id: validate_apk
+        run: |
+          APK_CANDIDATES=()
+          for candidate in app/build/outputs/apk/debug/*.apk; do
+            if [ -f "$candidate" ]; then
+              case "$candidate" in
+                *androidTest*|*test*|*unaligned*|*release*)
+                  echo "Skipping non-debug app candidate: $candidate"
+                  continue
+                  ;;
+                *)
+                  if [ "$candidate" -nt build_marker.txt ]; then
+                    APK_CANDIDATES+=("$candidate")
+                  fi
+                  ;;
+              esac
+            fi
+          done
+          if [ ${#APK_CANDIDATES[@]} -eq 0 ]; then
+            echo "Error: Zero debug APK candidates found newer than build marker!"
+            exit 1
+          elif [ ${#APK_CANDIDATES[@]} -gt 1 ]; then
+            echo "Error: Multiple debug APK candidates found: ${APK_CANDIDATES[*]}"
+            exit 1
+          fi
+          FOUND_APK="${APK_CANDIDATES[0]}"
+          echo "Found candidate APK: $FOUND_APK"
+          if [ ! -s "$FOUND_APK" ]; then
+            echo "Error: $FOUND_APK is empty!"
+            exit 1
+          fi
+          unzip -t "$FOUND_APK" > /dev/null || {
+            echo "Error: unzip -t failed for $FOUND_APK"
+            exit 1
+          }
+          echo "=== Rust native library check ==="
+          unzip -l "$FOUND_APK" | grep "libiphone_core.so" || true
+          if ! unzip -l "$FOUND_APK" | grep -q "lib/arm64-v8a/libiphone_core.so"; then
+            echo "Error: libiphone_core.so missing from APK (arm64-v8a) - Rust core was not built"
+            exit 1
+          fi
+          if ! unzip -l "$FOUND_APK" | grep -q "lib/armeabi-v7a/libiphone_core.so"; then
+            echo "Error: libiphone_core.so missing from APK (armeabi-v7a) - Rust core was not built"
+            exit 1
+          fi
+          AAPT2_PATH=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1)
+          BADGING_OUTPUT=$("$AAPT2_PATH" dump badging "$FOUND_APK")
+          PACKAGE_NAME=$(echo "$BADGING_OUTPUT" | grep -m 1 "^package: name=" | sed -E "s/^package: name='([^']*)'.*/\1/")
+          EXPECTED_PACKAGE="com.preetjani.iphonesystem"
+          if [ "$PACKAGE_NAME" != "$EXPECTED_PACKAGE" ]; then
+            echo "Error: Badging package mismatch! Expected '$EXPECTED_PACKAGE', got '$PACKAGE_NAME'"
+            exit 1
+          fi
+          echo "APK successfully validated! Package name: $PACKAGE_NAME"
+          ls -lh "$FOUND_APK"
+          mkdir -p staging
+          cp "$FOUND_APK" staging/app-debug.apk
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: staging/app-debug.apk
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        id: create_release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            echo "Error: Release tag $TAG already exists!"
+            exit 1
+          fi
+          cat << 'EOF' > notes.md
+          ## iPhone System Debug APK Build
+
+          Automatically generated debug APK build from GitHub Actions.
+          - **Run Number**: #${{ github.run_number }}
+          - **Run Attempt**: ${{ github.run_attempt }}
+          - **Source Commit SHA**: `${{ github.sha }}`
+          - **Type**: Debug-signed APK for testing only (Not a Google Play Store release).
+          EOF
+          gh release create "$TAG" staging/app-debug.apk \
+            --repo "${{ github.repository }}" \
+            --title "Debug APK Build #${GITHUB_RUN_NUMBER}" \
+            --target "${{ github.sha }}" \
+            --latest \
+            --notes-file notes.md
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
+
+      - name: Final Build & Release Report
+        if: always()
+        run: |
+          echo "==========================================================="
+          echo "                IPHONE SYSTEM RELEASE SUMMARY"
+          echo "==========================================================="
+          echo "APK Build Status:     ${{ steps.build_apk.outcome || 'N/A' }}"
+          echo "Release Step Status:  ${{ steps.create_release.outcome || 'N/A' }}"
+          if [ -n "$RELEASE_TAG" ]; then
+            echo "Release Tag:          $RELEASE_TAG"
+            echo "Direct Download Link: https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk"
+          fi
+          echo "==========================================================="
+
+      - name: Cleanup Runner Keystore
+        if: always()
+        run: |
+          if [ -f debug.keystore ]; then
+            rm -f debug.keystore
+            echo "Deleted runner debug.keystore."
+          fi
