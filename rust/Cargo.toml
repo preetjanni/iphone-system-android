@@ -1,0 +1,5 @@
+# iPhone System Rust core workspace (AURA architecture: Rust logic core,
+# Kotlin/Compose thin UI shell, JNI bridge between them).
+[workspace]
+members = ["iphone-core"]
+resolver = "2"
