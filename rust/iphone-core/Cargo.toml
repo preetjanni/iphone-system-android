@@ -1,0 +1,18 @@
+[package]
+name = "iphone_core"
+version = "1.0.0"
+edition = "2024"
+description = "iPhone System core logic in Rust - search ranking, store catalog, calculator"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "iphone_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.22"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
